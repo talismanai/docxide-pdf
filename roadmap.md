@@ -127,6 +127,12 @@ page):**
 - "Times New Roman CE" draws as Calibri at any charset and "Times New
   RomanZqx" as Times while "Times New Roman Zqx" falls back (code-page probes,
   `windows_core_family`); unmodelled.
+**Range links:** `ConvertOptions::range_links` covers body and cell text and
+inline pictures. Not covered: list labels (a range that opens a numbered
+paragraph links its text, not its number), floating pictures anchored in the
+range, headers/footers and notes, rotated text boxes (their lines are linked
+unrotated), and the extra Tc spacing of character-justified (CJK) lines inside
+a partly linked word.
 
 **East Asian layout and float leads (2026-11-16):**
 - compat-14 `compressPunctuation` past the marks: once each mark has given
