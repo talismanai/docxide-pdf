@@ -696,6 +696,7 @@ fn parse_placed_drawing<R: Read + Seek>(
                     on_line: false,
                     v_from_line: anchored_to_line(container),
                     effect_extent: effect_extent(container),
+                    ranges: Vec::new(),
                 }));
             }
             // A wrapNone diagram floats at its anchor, the paragraph's text laid

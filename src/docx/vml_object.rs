@@ -248,6 +248,7 @@ pub(super) fn parse_object_floating_image<R: Read + Seek>(
         on_line: false,
         v_from_line: false,
         effect_extent: Default::default(),
+        ranges: Vec::new(),
     })
 }
 

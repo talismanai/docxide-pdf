@@ -176,6 +176,8 @@ pub struct FloatingImage {
     pub v_from_line: bool,
     /// `wp:effectExtent`: an aligned picture is placed with it (see `Span`).
     pub effect_extent: EffectExtent,
+    /// The range links (`ConvertOptions::range_links`) the anchoring run is in.
+    pub ranges: Vec<u32>,
 }
 
 impl FloatingImage {

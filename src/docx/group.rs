@@ -415,6 +415,7 @@ fn group_image(image: EmbeddedImage, x: f32, y: f32, base: &BaseAnchor) -> Float
         on_line: base.on_line,
         v_from_line: base.v_from_line,
         effect_extent: Default::default(),
+        ranges: Vec::new(),
     }
 }
 
