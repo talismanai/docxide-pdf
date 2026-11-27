@@ -13,6 +13,7 @@ mod image_count;
 mod libreoffice_comparison;
 mod page_geometry;
 mod palette_comparison;
+mod picture_options;
 mod range_links;
 mod speed;
 mod text_boundary;
