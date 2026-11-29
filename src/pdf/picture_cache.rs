@@ -8,12 +8,11 @@
 //! the source), and are bounded by size, least recently used first out.
 //! One cache serves every thread; only conversions that turn it on use it.
 use std::collections::HashMap;
-use std::hash::Hasher;
 use std::sync::{Arc, Mutex};
 
 use super::images::RgbEncoding;
 use crate::compression::Compression;
-use crate::fast_hash::FxHasher;
+use crate::digest::Digest;
 
 /// Encoded data kept at most (64 MiB).
 const BUDGET: usize = 64 << 20;
@@ -51,29 +50,6 @@ impl Encoded {
             Encoded::Jpeg { data, .. } | Encoded::Bilevel { data, .. } => data.len(),
             Encoded::Rgb { data, alpha, .. } => data.len() + alpha.as_ref().map_or(0, Vec::len),
             Encoded::Undecodable => 0,
-        }
-    }
-}
-
-/// A picture's content: its length and two independent 64-bit hashes of
-/// its bytes (SipHash and Fx).
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) struct Digest {
-    len: usize,
-    sip: u64,
-    fx: u64,
-}
-
-impl Digest {
-    pub(super) fn of(data: &[u8]) -> Digest {
-        let mut sip = std::hash::DefaultHasher::new();
-        sip.write(data);
-        let mut fx = FxHasher::default();
-        fx.write(data);
-        Digest {
-            len: data.len(),
-            sip: sip.finish(),
-            fx: fx.finish(),
         }
     }
 }
@@ -187,6 +163,5 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &again));
         let other = get_or_insert(key(201), || encode(vec![3]));
         assert_eq!(*other, encode(vec![3]));
-        assert_ne!(Digest::of(&[1, 2]), Digest::of(&[2, 1]));
     }
 }

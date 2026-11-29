@@ -998,8 +998,12 @@ pub(super) fn read_zip_text<R: Read + std::io::Seek>(
     zip: &mut zip::ZipArchive<R>,
     name: &str,
 ) -> Option<String> {
+    let mut file = zip.by_name(name).ok()?;
     let mut content = String::new();
-    zip.by_name(name).ok()?.read_to_string(&mut content).ok()?;
+    // Sized from the central directory up front instead of grown (copied)
+    // while reading; a size the allocator refuses just reads unsized.
+    let _ = content.try_reserve_exact(read_capacity(file.size(), file.compressed_size()));
+    file.read_to_string(&mut content).ok()?;
     Some(join_split_run_properties(strict_to_transitional(content)))
 }
 
@@ -1036,9 +1040,28 @@ pub(super) fn read_zip_bytes<R: Read + std::io::Seek>(
     zip: &mut zip::ZipArchive<R>,
     name: &str,
 ) -> Option<Vec<u8>> {
+    let mut file = zip.by_name(name).ok()?;
     let mut data = Vec::new();
-    zip.by_name(name).ok()?.read_to_end(&mut data).ok()?;
+    let _ = data.try_reserve_exact(read_capacity(file.size(), file.compressed_size()));
+    file.read_to_end(&mut data).ok()?;
     Some(data)
+}
+
+/// Deflate's largest expansion: an uncompressed size beyond this many times
+/// the compressed one is a lie.
+const MAX_DEFLATE_RATIO: u64 = 1032;
+/// The most a read reserves up front; a larger entry grows as it is read.
+const MAX_READ_RESERVE: u64 = 256 << 20;
+
+/// What to reserve for an entry the central directory says is `size` bytes
+/// (`compressed` in the archive). The directory is not trusted: a crafted
+/// size would otherwise reserve gigabytes, and a wasm instance's memory
+/// never shrinks. The read itself is not limited by this.
+fn read_capacity(size: u64, compressed: u64) -> usize {
+    let capacity = size
+        .min(compressed.saturating_mul(MAX_DEFLATE_RATIO))
+        .min(MAX_READ_RESERVE);
+    usize::try_from(capacity).unwrap_or(0)
 }
 
 /// Zip path of a relationship target: absolute (`/word/media/x.png`) as is,
@@ -1545,6 +1568,51 @@ fn parse_zip<R: Read + std::io::Seek>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_reserve_no_more_than_the_entry_can_hold() {
+        assert_eq!(super::read_capacity(1000, 400), 1000);
+        // A size the compressed data cannot inflate to, or past the cap.
+        assert_eq!(super::read_capacity(0xFFFF_0000, 100), 103_200);
+        assert_eq!(super::read_capacity(u64::MAX, u64::MAX), 256 << 20);
+        assert_eq!(super::read_capacity(5, 0), 0);
+    }
+
+    #[test]
+    fn a_crafted_entry_size_reads_safely_and_a_real_one_fully() {
+        use std::io::Write;
+        let text = "word ".repeat(100_000);
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("big.txt", options).unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+        zip.start_file("small.bin", options).unwrap();
+        zip.write_all(b"tiny").unwrap();
+        let mut bytes = zip.finish().unwrap().into_inner();
+        let read = |bytes: &[u8], name: &str| {
+            let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            super::read_zip_bytes(&mut zip, name)
+        };
+        // A real, highly compressible entry reads whole.
+        assert_eq!(read(&bytes, "big.txt").unwrap(), text.as_bytes());
+        // The central directory record of small.bin claims ~4 GB uncompressed.
+        let record = bytes
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| *w == b"PK\x01\x02")
+            .map(|(at, _)| at)
+            .find(|&at| bytes[at + 46..].starts_with(b"small.bin"))
+            .unwrap();
+        bytes[record + 24..record + 28].copy_from_slice(&0xFFFF_0000u32.to_le_bytes());
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).unwrap();
+        let entry = zip.by_name("small.bin").unwrap();
+        assert_eq!(entry.size(), 0xFFFF_0000);
+        let capacity = super::read_capacity(entry.size(), entry.compressed_size());
+        assert!(capacity < 1 << 20, "{capacity}");
+        drop(entry);
+        // The read fails or returns the real bytes; it never reserves the claim.
+        assert!(super::read_zip_bytes(&mut zip, "small.bin").is_none_or(|d| d == b"tiny"));
+    }
+
     #[test]
     fn unlisted_note_separators_are_words_standard_one() {
         let w = super::WML_NS;
