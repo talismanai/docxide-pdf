@@ -1,4 +1,6 @@
-# Synthetic non-breaking hyphen fonts
+# Synthetic test fonts
+
+## Non-breaking hyphen fonts
 
 These tiny fonts contain only generated geometric outlines; no system or third-party font data is used. They are test fixtures under the library license.
 
@@ -22,3 +24,12 @@ with fontTools' FontBuilder and feaLib; 1000 units/em.
 `compose.ttf` has rectangles for o (advance 500), c (450), the precomposed
 U+00F3 (500) and the zero-advance combining marks U+0301 and U+0317, with no
 precomposed c + U+0317. Built with fontTools' FontBuilder; 1000 units/em.
+
+## Embedded font fixtures
+
+`embed-fixture-cff.otf` (family "Embed Fixture CFF", CFF outlines) and
+`embed-fixture-tt.ttf` ("Embed Fixture TT", TrueType outlines), written by
+`embed_fixture.py` (`uv run --with fonttools python src/fonts/testdata/embed_fixture.py`).
+Space, A–Z and a–z, every glyph a generated box with its own advance and
+height. The integration tests embed them obfuscated in a DOCX
+(`tests/suite/embedded_fonts.rs`).

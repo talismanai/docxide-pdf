@@ -53,8 +53,8 @@ fn try_font(
     alloc: &mut impl FnMut() -> Ref,
     ctx: &FontContext,
 ) -> Option<ResolvedFont> {
-    let mut embed = |data: &[u8], face_index: u32| {
-        embed::embed_truetype(pdf, refs, candidate, data, face_index, ctx, alloc)
+    let mut embed = |data: &[u8], shared: Option<&std::sync::Arc<Vec<u8>>>, face_index: u32| {
+        embed::embed_truetype(pdf, refs, candidate, data, shared, face_index, ctx, alloc)
     };
 
     // An installed family wins over the document's embedded copy; the copy
@@ -65,7 +65,11 @@ fn try_font(
         .font_index
         .find_font_file(candidate, bold, italic)
         .and_then(|(source, face_index, face_bold, face_italic)| {
-            let metrics = embed(&source.read()?, face_index)?;
+            let shared = match &source {
+                FontSource::Data(data) => Some(data),
+                FontSource::File(_) => None,
+            };
+            let metrics = embed(&source.read()?, shared, face_index)?;
             Some(ResolvedFont {
                 metrics,
                 synthetic_bold: bold && !face_bold,
@@ -79,7 +83,7 @@ fn try_font(
         let data = ctx
             .embedded_fonts
             .get(&(candidate.to_lowercase(), bold, italic))?;
-        let metrics = embed(data, 0)?;
+        let metrics = embed(data, Some(data), 0)?;
         Some(ResolvedFont {
             metrics,
             synthetic_bold: false,
