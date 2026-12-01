@@ -16,6 +16,7 @@
 #![warn(missing_docs)]
 
 mod compression;
+mod digest;
 pub mod display;
 mod docx;
 mod error;
@@ -24,6 +25,7 @@ mod fonts;
 mod geometry;
 mod math;
 mod model;
+mod part_cache;
 mod pdf;
 
 pub use compression::Compression;
@@ -120,6 +122,7 @@ pub struct ConvertOptions {
     picture_resolution: f32,
     draft_pictures: bool,
     picture_cache: bool,
+    part_cache: bool,
     font_dirs: Vec<PathBuf>,
     font_cache: bool,
     debug_wrap: bool,
@@ -138,6 +141,7 @@ impl Default for ConvertOptions {
             picture_resolution: pdf::DEFAULT_PICTURE_RESOLUTION,
             draft_pictures: false,
             picture_cache: false,
+            part_cache: false,
             font_dirs: Vec::new(),
             font_cache: true,
             debug_wrap: false,
@@ -203,6 +207,22 @@ impl ConvertOptions {
     /// data only, up to 64 MiB, and drops the least recently used first.
     pub fn picture_cache(mut self, on: bool) -> Self {
         self.picture_cache = on;
+        self
+    }
+
+    /// Keep what this process reads from a document's package for later
+    /// conversions (off by default): converting an edited document again
+    /// reuses the embedded fonts and pictures whose zip entries did not
+    /// change, and the font subsets it already made, instead of inflating,
+    /// deobfuscating and subsetting them again. The PDF is the same either
+    /// way. An entry counts as unchanged when its name, CRC-32 and both sizes
+    /// match, which a crafted document can imitate: turn this on only in a
+    /// process whose documents come from one origin (one user's editor), not
+    /// in a service that converts documents from many. The cache is shared
+    /// by every conversion that turns it on, holds up to 64 MiB of parts and
+    /// 8 MiB of font subsets, and drops the least recently used first.
+    pub fn part_cache(mut self, on: bool) -> Self {
+        self.part_cache = on;
         self
     }
 
@@ -300,6 +320,7 @@ pub fn convert(docx: &[u8], options: &ConvertOptions) -> Result<Conversion, Erro
     take_missing_fonts();
     let _fonts = fonts::memory::install(&options.fonts);
     let _compression = compression::scoped(options.compression);
+    let _part_cache = part_cache::scoped(options.part_cache);
     let recording = options.display_list.then(pdf::canvas::Recording::start);
     let pdf = docx::parse_bytes_with(docx, options).and_then(|doc| pdf::render(&doc, options));
     let bookmarks = take_bookmark_positions();
@@ -329,7 +350,7 @@ mod tests {
         assert_eq!(plain.revisions, RevisionView::Final);
         assert!(plain.resample_pictures && plain.font_cache && !plain.debug_wrap);
         assert_eq!(plain.picture_resolution, 192.0);
-        assert!(!plain.draft_pictures && !plain.picture_cache);
+        assert!(!plain.draft_pictures && !plain.picture_cache && !plain.part_cache);
         assert!(plain.font_dirs.is_empty() && !plain.display_list);
         assert_eq!(plain.compression, Compression::Smallest);
         let built = ConvertOptions::new()
@@ -339,6 +360,7 @@ mod tests {
             .picture_resolution(-1.0)
             .draft_pictures(true)
             .picture_cache(true)
+            .part_cache(true)
             .font_dirs(["x"])
             .font_cache(false)
             .debug_wrap(true)
@@ -348,7 +370,7 @@ mod tests {
         assert_eq!(built.compression, Compression::Fast);
         assert!(!built.resample_pictures && !built.font_cache && built.debug_wrap);
         assert_eq!(built.picture_resolution, 144.0);
-        assert!(built.draft_pictures && built.picture_cache);
+        assert!(built.draft_pictures && built.picture_cache && built.part_cache);
         assert!(built.display_list);
         assert_eq!(built.font_setup().dirs, [PathBuf::from("x")]);
     }

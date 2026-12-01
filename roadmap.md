@@ -1007,6 +1007,16 @@ Backlog (details in `current_focus/A11Y.md`):
   - "Zqx Sans" with no fontTable entry draws Calibri in Word (python-docx's
     template, Calibri theme), where `family_fallback` says Cambria; check
     whether the theme's minor font decides.
+- CFF-flavoured OpenType faces (`OTTO`, embedded or installed) are written
+  as `/FontFile2` under a `/CIDFontType2` with a `CIDToGIDMap`; the spec wants
+  `/FontFile3` (`/OpenType` or `/CIDFontType0C`) under a `/CIDFontType0`.
+  PDFium and Quartz draw them; pdf.js and Acrobat are untested. The switch is
+  not local: a CIDFontType0 takes no `CIDToGIDMap`, so the printable-code
+  scheme in `embed_truetype` (codes ≠ subset glyph ids) needs a CID-keyed CFF
+  or Identity codes for those faces, and every `.otf` fixture changes bytes.
+- An embedded face that parses but cannot be subset is skipped like any
+  candidate that fails, yet still counts as found, so the host is not asked
+  for that family (`register_font`'s `found` reads `embedded_fonts`).
 - Bundle metric-compatible open fonts behind a feature flag (Liberation
   Sans/Serif/Mono, Carlito, Caladea) for servers and Docker; today only
   installed fonts and the assets repo count (Carlito/Caladea are used when
@@ -1181,6 +1191,12 @@ All are meant to keep output identical unless the entry says otherwise.
   `footnote_line_heights` call (uk_commercial_lease_template ~5%). A second
   render pass re-embeds and re-subsets every font, kerning pairs included
   (`extract_kern_pairs` is quadratic in the used glyphs).
+- `ConvertOptions::part_cache` reuses embedded fonts, pictures and font
+  subsets across conversions; what a conversion still redoes for an edited
+  document: font metrics and kerning per face (`embed_truetype`, 1–2 ms on a
+  document with a few fonts), XML parse of the changed parts, line building.
+  Embedded faces the document never uses are still inflated on the first
+  conversion (a lazy handle to the packed part would skip them).
 - Library is single-threaded: font scanning, metrics, per-paragraph wrapping
   and XML parsing are candidates for parallelism.
 - Column balancing re-lays the region per trial (`trial_at`).
