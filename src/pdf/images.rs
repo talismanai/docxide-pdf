@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::picture_cache::{self, Encoded, PictureKey};
+use crate::digest::Digest;
 
 use crate::fonts::FontEntry;
 
@@ -63,7 +64,10 @@ struct ImageXObjects {
 
 #[derive(Hash, PartialEq, Eq)]
 struct ImageKey {
-    data: Arc<Vec<u8>>,
+    // The picture's content digest, not its bytes: hashing the bytes and
+    // comparing them for every occurrence of a picture cost more than the
+    // lookup saves.
+    data: Digest,
     target: Option<(u32, u32)>,
     soft_edge: Option<(u32, u32)>,
     lum: Option<(u32, u32)>,
@@ -74,11 +78,12 @@ struct ImageKey {
 impl ImageKey {
     fn new(
         img: &EmbeddedImage,
+        data: Digest,
         (display_width, display_height): (f32, f32),
         pictures: &PictureSettings,
     ) -> Self {
         Self {
-            data: Arc::clone(&img.data),
+            data,
             target: pictures.resample_above.and_then(|threshold| {
                 downscale_target(
                     img.pixel_width,
@@ -682,8 +687,9 @@ struct Embedder<'a, A: FnMut() -> Ref> {
     alloc: &'a mut A,
     fonts: &'a HashMap<String, FontEntry>,
     pictures: PictureSettings,
-    /// Content digests for the picture cache, by source buffer.
-    digests: HashMap<usize, picture_cache::Digest>,
+    /// Content digests by source buffer, which each entry keeps alive so
+    /// that no other buffer takes its address during the conversion.
+    digests: HashMap<usize, (Arc<Vec<u8>>, Digest)>,
     xobjects: ImageXObjects,
     effect_count: usize,
 }
@@ -705,10 +711,7 @@ impl<A: FnMut() -> Ref> Embedder<'_, A> {
         if !self.pictures.cache {
             return Arc::new(encode());
         }
-        let digest = *self
-            .digests
-            .entry(Arc::as_ptr(&img.data) as usize)
-            .or_insert_with(|| picture_cache::Digest::of(&img.data));
+        let digest = self.digest(img);
         let key = PictureKey {
             digest,
             format: img.format as u8,
@@ -725,6 +728,22 @@ impl<A: FnMut() -> Ref> Embedder<'_, A> {
             compression: crate::compression::current(),
         };
         picture_cache::get_or_insert(key, encode)
+    }
+
+    /// The content digest of `img`'s source, once per buffer (and once per
+    /// process for the buffers the part cache keeps).
+    fn digest(&mut self, img: &EmbeddedImage) -> Digest {
+        self.digests
+            .entry(Arc::as_ptr(&img.data) as usize)
+            .or_insert_with(|| {
+                let digest = if crate::part_cache::enabled() {
+                    Digest::of_shared(&img.data)
+                } else {
+                    Digest::of(&img.data)
+                };
+                (Arc::clone(&img.data), digest)
+            })
+            .1
     }
 
     /// Register a written XObject under the next `Im{n}` page-resource name.
@@ -754,7 +773,8 @@ impl<A: FnMut() -> Ref> Embedder<'_, A> {
             ),
             None => (img.display_width, img.display_height),
         };
-        let key = ImageKey::new(img, display, &self.pictures);
+        let digest = self.digest(img);
+        let key = ImageKey::new(img, digest, display, &self.pictures);
         let target = key.target;
         // ponytail: the reflection re-decodes the uncropped source and the soft-edge mask
         // rings the source's edges; crop those too if a fixture ever combines them.

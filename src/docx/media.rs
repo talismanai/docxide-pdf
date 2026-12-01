@@ -2,8 +2,10 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Seek};
+use std::sync::Arc;
 
 use crate::model::{EmbeddedImage, ImageFormat};
+use crate::part_cache::{self, Part, PartUse};
 
 use super::{DML_NS, REL_NS, emu_attr_opt, frac_attr, part_path, read_zip_bytes};
 
@@ -138,7 +140,13 @@ pub(super) fn read_image_from_zip<R: Read + Seek>(
     let part = media
         .parts
         .entry(part_path(rels.get(embed_id)?))
-        .or_insert_with_key(|path| read_media_part(zip, path))
+        .or_insert_with_key(|path| {
+            let read = |zip: &mut _| Part::Media(read_media_part(zip, path).map(Arc::new));
+            let Part::Media(image) = part_cache::part(zip, path, PartUse::Media, read) else {
+                unreachable!("a media part is cached as media");
+            };
+            image.map(Arc::unwrap_or_clone)
+        })
         .clone()?;
     media.pictures += 1;
     Some(EmbeddedImage {

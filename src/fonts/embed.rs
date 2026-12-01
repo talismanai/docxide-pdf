@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use pdf_writer::types::{CidFontType, FontFlags, SystemInfo, UnicodeCmap};
 use pdf_writer::{Filter, Name, Pdf, Rect, Ref, Str};
@@ -7,13 +8,18 @@ use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
 
 use super::encoding::winansi_to_char;
 use super::{CodeGlyph, FontContext, FontMetrics, FontRefs};
+use crate::compression::Compression;
+use crate::digest::Digest;
 use crate::fast_hash::FastMap;
+use crate::part_cache::Lru;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn embed_truetype(
     pdf: &mut Pdf,
     refs: FontRefs,
     font_name: &str,
     font_data: &[u8],
+    shared: Option<&Arc<Vec<u8>>>,
     face_index: u32,
     ctx: &FontContext,
     alloc: &mut impl FnMut() -> Ref,
@@ -144,13 +150,11 @@ pub(super) fn embed_truetype(
         );
     }
 
-    let subset_data = subsetter::subset(font_data, face_index, &remapper).unwrap_or_else(|e| {
-        log::warn!("Font subsetting failed for {font_name}: {e} — embedding full font");
-        font_data.to_vec()
-    });
-
-    let data_len = i32::try_from(subset_data.len()).ok()?;
-    let compressed = crate::compression::zlib(&subset_data, 6);
+    // The codes are subset glyph ids by now: a font that cannot be subset is
+    // not embedded whole under them (every code would draw another glyph).
+    // Nothing is written yet, so the caller tries its next candidate.
+    let subset = font_subset(font_name, font_data, shared, face_index, &remapper)?;
+    let (data_len, compressed) = (subset.length, subset.stream.clone());
     let font_file = *ctx
         .font_files
         .borrow_mut()
@@ -799,6 +803,59 @@ fn plain_line_metrics(face: &Face, units: f32) -> (f32, f32) {
     )
 }
 
+/// A font subset as the PDF embeds it: its length and its Flate stream.
+struct FontSubset {
+    length: i32,
+    stream: Vec<u8>,
+}
+
+/// What a subset depends on: the program, the face, the glyphs in the order
+/// they are renumbered, and the compression.
+type SubsetKey = (Digest, u32, Vec<u16>, Compression);
+
+/// Subsets kept across conversions under `ConvertOptions::part_cache`: an
+/// edited document asks for the same glyphs of the same fonts again. Up to
+/// 8 MiB of streams and the glyph lists that key them.
+static SUBSETS: Lru<SubsetKey, Option<Arc<FontSubset>>> =
+    Lru::new(8 << 20, 1024, |(_, _, glyphs, _), subset| {
+        std::mem::size_of_val(glyphs.as_slice())
+            + subset.as_ref().map_or(0, |subset| subset.stream.len())
+    });
+
+/// `font_data` subset to the remapper's glyphs and compressed, `None` when
+/// it cannot be subset. Memoized by content for a program the conversion
+/// shares (an embedded font, a font the host supplied) when the part cache
+/// is on.
+fn font_subset(
+    font_name: &str,
+    font_data: &[u8],
+    shared: Option<&Arc<Vec<u8>>>,
+    face_index: u32,
+    remapper: &subsetter::GlyphRemapper,
+) -> Option<Arc<FontSubset>> {
+    let make = || {
+        let subset = subsetter::subset(font_data, face_index, remapper)
+            .inspect_err(|e| log::warn!("Font subsetting failed for {font_name}: {e}; not used"))
+            .ok()?;
+        Some(Arc::new(FontSubset {
+            length: i32::try_from(subset.len()).ok()?,
+            stream: crate::compression::zlib(&subset, 6),
+        }))
+    };
+    match shared.filter(|_| crate::part_cache::enabled()) {
+        Some(program) => {
+            let key = (
+                Digest::of_shared(program),
+                face_index,
+                remapper.remapped_gids().collect(),
+                crate::compression::current(),
+            );
+            SUBSETS.get_or_insert_with(key, make)
+        }
+        None => make(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -809,6 +866,11 @@ mod tests {
     const HYPHEN_NONE: &[u8] = include_bytes!("testdata/nb-hyphen-none.ttf");
 
     fn embed_hyphens(data: &[u8], chars: &str) -> (FontMetrics, String) {
+        let (metrics, pdf) = try_embed(data, chars);
+        (metrics.unwrap(), pdf)
+    }
+
+    fn try_embed(data: &[u8], chars: &str) -> (Option<FontMetrics>, String) {
         let mut pdf = Pdf::new();
         let refs = FontRefs {
             font: Ref::new(1),
@@ -820,6 +882,7 @@ mod tests {
             refs,
             "Synthetic hyphen",
             data,
+            None,
             0,
             &FontContext {
                 embedded_fonts: &Default::default(),
@@ -835,9 +898,29 @@ mod tests {
                 next += 1;
                 r
             },
-        )
-        .unwrap();
+        );
         (metrics, String::from_utf8_lossy(&pdf.finish()).into_owned())
+    }
+
+    #[test]
+    fn a_font_that_cannot_be_subset_is_not_embedded_whole() {
+        // Parses (cmap, hmtx intact) but has no outline table the subsetter
+        // knows, as a misread ODTTF key used to leave a CFF font.
+        let mut broken = HYPHEN_ASCII.to_vec();
+        let records = u16::from_be_bytes([broken[4], broken[5]]) as usize;
+        let glyf = (0..records)
+            .map(|i| 12 + 16 * i)
+            .find(|&at| &broken[at..at + 4] == b"glyf")
+            .unwrap();
+        broken[glyf..glyf + 4].copy_from_slice(b"glyg");
+        assert!(Face::parse(&broken, 0).is_ok());
+        let (metrics, pdf) = try_embed(&broken, "-");
+        assert!(
+            metrics.is_none(),
+            "the caller moves on to the next candidate"
+        );
+        assert!(!pdf.contains("FontFile2") && !pdf.contains("CIDFontType2"));
+        assert!(try_embed(HYPHEN_ASCII, "-").0.is_some());
     }
 
     #[test]

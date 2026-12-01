@@ -6,12 +6,14 @@ mod common;
 
 mod accessibility;
 mod bookmark_positions;
+mod embedded_fonts;
 mod file_size;
 mod font_validation;
 mod host;
 mod image_count;
 mod libreoffice_comparison;
 mod page_geometry;
+mod part_cache;
 mod picture_options;
 mod range_links;
 mod speed;
