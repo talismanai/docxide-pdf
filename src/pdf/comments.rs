@@ -298,12 +298,15 @@ fn wrap_into_lines(
     while !remainder.is_empty() {
         let (head, tail) = take_words_for_width(remainder, max_w, entry, fs);
         if head.is_empty() {
-            let mut take_n = 1;
-            for (n, _) in remainder.char_indices().take(60) {
-                if entry.word_width(&remainder[..n + 1], fs, false) > max_w {
+            // At least one character, and only whole characters: a byte
+            // count would split a multi-byte one such as 'É'.
+            let mut take_n = remainder.chars().next().map_or(0, char::len_utf8);
+            for (n, ch) in remainder.char_indices().take(60) {
+                let end = n + ch.len_utf8();
+                if entry.word_width(&remainder[..end], fs, false) > max_w {
                     break;
                 }
-                take_n = n + 1;
+                take_n = end;
             }
             out.push((false, remainder[..take_n].to_string()));
             remainder = &remainder[take_n..];
@@ -327,4 +330,24 @@ fn draw_rounded_rect(content: &mut Content, x: f32, y: f32, w: f32, h: f32, r: f
     content.line_to(x, y + r);
     content.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
     content.close_path();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_word_wider_than_the_balloon_breaks_between_whole_characters() {
+        let entry = FontEntry::stub();
+        let text = "{{dependency_autor_alega_representacao_legal_factual:É um caso?}}";
+        for max_w in [1.0, 20.0, 60.0, 200.0] {
+            let mut lines = Vec::new();
+            wrap_into_lines(text, max_w, &entry, 8.0, &mut lines);
+            let joined: String = lines.iter().map(|(_, line)| line.as_str()).collect();
+            assert_eq!(joined.replace(' ', ""), text.replace(' ', ""), "width {max_w}");
+        }
+        let mut lines = Vec::new();
+        wrap_into_lines("ÉÉÉ", 0.1, &entry, 8.0, &mut lines);
+        assert_eq!(lines.iter().map(|(_, line)| line.as_str()).collect::<Vec<_>>(), ["É", "É", "É"]);
+    }
 }
